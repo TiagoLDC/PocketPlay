@@ -276,6 +276,31 @@ select {
 }
 .piano-key-black.pressed { background: var(--accent) !important; }
 
+/* ─── Note picker ─── */
+.note-picker {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 5px;
+  flex-shrink: 0;
+}
+.note-btn {
+  background: var(--surface2);
+  border: 1.5px solid transparent;
+  border-radius: 8px;
+  color: var(--text);
+  font-size: 0.78rem;
+  font-weight: 700;
+  padding: 7px 2px;
+  cursor: pointer;
+  text-align: center;
+  -webkit-tap-highlight-color: transparent;
+  font-family: monospace;
+  transition: border-color 0.1s, color 0.1s, background 0.1s;
+}
+.note-btn.on      { border-color: var(--accent); color: var(--accent); background: rgba(249,115,22,0.12); }
+.note-btn.bass-on { border-color: var(--blue);   color: var(--blue);   background: rgba(59,130,246,0.12); }
+.note-btn:active  { background: var(--accent); color: #fff; }
+
 /* ─── Suffix chips ─── */
 .suffix-chips {
   display: flex;
@@ -285,7 +310,7 @@ select {
 }
 .suffix-chip {
   background: var(--surface2);
-  border: none;
+  border: 1.5px solid transparent;
   border-radius: 7px;
   color: var(--text);
   font-size: 0.78rem;
@@ -294,21 +319,52 @@ select {
   cursor: pointer;
   font-family: monospace;
   -webkit-tap-highlight-color: transparent;
+  transition: border-color 0.1s, color 0.1s, background 0.1s;
 }
-.suffix-chip:active { background: var(--accent); color: #fff; }
+.suffix-chip.on       { border-color: var(--accent); color: var(--accent); background: rgba(249,115,22,0.12); }
+.suffix-chip.slash-on { border-color: var(--blue);   color: var(--blue);   background: rgba(59,130,246,0.12); }
+.suffix-chip:active   { background: var(--accent); color: #fff; }
 
-/* ─── Custom chord row ─── */
+/* ─── Chord display (replaces text input) ─── */
 .custom-row { display: flex; gap: 7px; flex-shrink: 0; }
-.custom-row input {
+
+.chord-display {
   flex: 1; min-width: 0;
   background: var(--surface);
   border: 1.5px solid var(--surface2);
-  border-radius: 9px; color: var(--text);
-  font-size: 0.95rem; padding: 8px 12px; outline: none;
+  border-radius: 9px;
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  transition: border-color 0.15s;
 }
-.custom-row input:focus { border-color: var(--accent); }
-.custom-row input::placeholder { color: var(--muted); }
-.custom-row input.error { border-color: #ef4444; }
+.chord-display.ready     { border-color: #f59e0b; }
+.chord-display.bass-mode { border-color: var(--blue); }
+
+#chordDisplayText {
+  flex: 1;
+  font-size: 1rem;
+  font-weight: 700;
+  font-family: monospace;
+  color: var(--muted);
+}
+.chord-display.ready     #chordDisplayText,
+.chord-display.bass-mode #chordDisplayText { color: var(--text); }
+
+.chord-clear-btn {
+  background: none;
+  border: none;
+  color: var(--muted);
+  font-size: 1rem;
+  cursor: pointer;
+  line-height: 1;
+  padding: 2px 4px;
+  -webkit-tap-highlight-color: transparent;
+}
+.chord-clear-btn:active { color: #ef4444; }
+
 .add-btn {
   background: var(--surface2); color: var(--text);
   border: none; border-radius: 9px;
@@ -391,11 +447,14 @@ select {
       <div class="piano-keys" id="pianoKeys"></div>
     </div>
 
+    <div class="note-picker" id="notePicker"></div>
     <div class="suffix-chips" id="suffixChips"></div>
 
     <div class="custom-row">
-      <input id="customInput" type="text" placeholder="Ex: F  Bb  C#m  D7  Am7  C/E"
-        autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false">
+      <div class="chord-display" id="chordDisplay">
+        <span id="chordDisplayText">—</span>
+        <button class="chord-clear-btn" id="chordClear">✕</button>
+      </div>
       <button class="add-btn" id="addBtn">+ Acorde</button>
     </div>
   </div>
@@ -445,12 +504,11 @@ function displayOrder(chords) {
 function parseChord(raw) {
   const s = raw.trim();
 
-  // Handle slash chord notation: C/E, Am7/G, Cmaj7/B, etc.
   let bassNote = null;
   let chordStr = s;
   const slashIdx = s.lastIndexOf('/');
   if (slashIdx > 0) {
-    const bassStr  = s.substring(slashIdx + 1);
+    const bassStr   = s.substring(slashIdx + 1);
     const bassMatch = bassStr.match(/^([A-G][#b]?)$/i);
     if (bassMatch) {
       const normalized = bassMatch[1].charAt(0).toUpperCase() + bassMatch[1].slice(1);
@@ -474,9 +532,9 @@ function midiFreq(midi) { return 440 * Math.pow(2, (midi - 69) / 12); }
 function voiceChord(root, quality, bassOverride) {
   const ivs = INTERVALS[quality] || INTERVALS.maj;
   const bassRoot = (bassOverride != null) ? bassOverride : root;
-  const bass = 36 + bassRoot; // octave 2
+  const bass = 36 + bassRoot;
   const notes = [];
-  let prev = 48 + root;  // root in octave 3
+  let prev = 48 + root;
   notes.push(prev);
   for (let i = 1; i < ivs.length; i++) {
     let m = 48 + root + ivs[i];
@@ -680,25 +738,25 @@ let activeId     = null;
 let activeChord  = null;
 let customChords = [];
 
+// ── Chord builder state ──
+const builder = { root: null, suffix: '', bassMode: false, bass: null };
+
 // ══════════════════════════════════════════════
 //  PIANO
 // ══════════════════════════════════════════════
 let pianoOctave = 4;
-const pianoVoices = new Map(); // pointerId → { osc, gain, keyEl }
+const pianoVoices = new Map();
 
-// Black key left-edge positions as % of keyboard container width.
-// Derived from: center = n/7 of total, left = center − half_black_width (0.3/7)
 const BLACK_KEY_DEFS = [
-  { semitone: 1,  left: 10.0  }, // C#
-  { semitone: 3,  left: 24.3  }, // D#
-  { semitone: 6,  left: 52.9  }, // F#
-  { semitone: 8,  left: 67.1  }, // G#
-  { semitone: 10, left: 81.4  }, // A#
+  { semitone: 1,  left: 10.0 },
+  { semitone: 3,  left: 24.3 },
+  { semitone: 6,  left: 52.9 },
+  { semitone: 8,  left: 67.1 },
+  { semitone: 10, left: 81.4 },
 ];
 const WHITE_SEMITONES = { C:0, D:2, E:4, F:5, G:7, A:9, B:11 };
 
 function pianoMidi(semitone) {
-  // C4 = MIDI 60; formula: (octave+1)*12 + semitone
   return (pianoOctave + 1) * 12 + semitone;
 }
 
@@ -735,17 +793,31 @@ function attachPianoPointers(keyEl, midi) {
   keyEl.addEventListener('pointercancel', e => stopPianoNote(e.pointerId));
 }
 
+// Gain levels for a single piano note (louder than per-voice chord gain)
+const PIANO_GAIN = { sine: 0.45, triangle: 0.35, sawtooth: 0.28, square: 0.20 };
+
 function startPianoNote(pointerId, midi, keyEl) {
   stopPianoNote(pointerId);
-  const ac  = getCtx();
-  const now = ac.currentTime;
+  const ac       = getCtx();
+  const now      = ac.currentTime;
+  const waveform = state.waveform;
+
   const osc  = ac.createOscillator();
+  const filt = ac.createBiquadFilter();
   const gain = ac.createGain();
-  osc.type = 'triangle';
+
+  osc.type = waveform;
   osc.frequency.value = midiFreq(midi);
+
+  const cutoff = (waveform === 'sine' || waveform === 'triangle') ? 4000 : 2200;
+  filt.type = 'lowpass'; filt.frequency.value = cutoff; filt.Q.value = 0.5;
+
+  const vol = PIANO_GAIN[waveform] ?? 0.28;
   gain.gain.setValueAtTime(0, now);
-  gain.gain.linearRampToValueAtTime(0.28, now + 0.012);
-  osc.connect(gain);
+  gain.gain.linearRampToValueAtTime(vol, now + 0.012);
+
+  osc.connect(filt);
+  filt.connect(gain);
   gain.connect(ac.destination);
   osc.start(now);
   pianoVoices.set(pointerId, { osc, gain, keyEl });
@@ -767,40 +839,98 @@ function stopPianoNote(pointerId) {
 }
 
 // ══════════════════════════════════════════════
+//  NOTE PICKER
+// ══════════════════════════════════════════════
+function buildNotePicker() {
+  const container = document.getElementById('notePicker');
+  NOTES.forEach(note => {
+    const btn = document.createElement('button');
+    btn.className = 'note-btn';
+    btn.dataset.note = note;
+    btn.textContent = note;
+    btn.addEventListener('pointerdown', e => {
+      e.preventDefault();
+      if (builder.bassMode) {
+        builder.bass     = note;
+        builder.bassMode = false;
+      } else {
+        builder.root     = note;
+        builder.bass     = null;
+        builder.bassMode = false;
+      }
+      updateChordDisplay();
+    });
+    container.appendChild(btn);
+  });
+}
+
+// ══════════════════════════════════════════════
 //  SUFFIX CHIPS
 // ══════════════════════════════════════════════
 const SUFFIXES = ['m','7','m7','maj7','dim','aug','sus2','sus4','add9'];
 
 function buildSuffixChips() {
   const container = document.getElementById('suffixChips');
+  container.innerHTML = '';
+
   SUFFIXES.forEach(suf => {
     const btn = document.createElement('button');
     btn.className = 'suffix-chip';
     btn.textContent = suf;
-    btn.addEventListener('click', () => applyChordSuffix(suf));
+    btn.addEventListener('pointerdown', e => {
+      e.preventDefault();
+      if (!builder.root) return;
+      builder.suffix = (builder.suffix === suf) ? '' : suf;
+      updateChordDisplay();
+    });
     container.appendChild(btn);
   });
+
+  const slashBtn = document.createElement('button');
+  slashBtn.className = 'suffix-chip slash-btn';
+  slashBtn.textContent = '/';
+  slashBtn.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    if (!builder.root) return;
+    builder.bassMode = !builder.bassMode;
+    updateChordDisplay();
+  });
+  container.appendChild(slashBtn);
 }
 
-function applyChordSuffix(suffix) {
-  const inp = document.getElementById('customInput');
-  const val = inp.value.trim();
+function updateChordDisplay() {
+  const disp = document.getElementById('chordDisplay');
+  const text = document.getElementById('chordDisplayText');
 
-  // Preserve bass-note portion of slash chords
-  let bassStr   = '';
-  let chordPart = val;
-  const slashIdx = val.lastIndexOf('/');
-  if (slashIdx > 0) {
-    chordPart = val.substring(0, slashIdx);
-    bassStr   = val.substring(slashIdx);
+  document.querySelectorAll('.note-btn').forEach(btn => {
+    const note = btn.dataset.note;
+    btn.classList.toggle('on',      note === builder.root);
+    btn.classList.toggle('bass-on', !builder.bassMode && note === builder.bass);
+  });
+
+  document.querySelectorAll('.suffix-chip:not(.slash-btn)').forEach(btn => {
+    btn.classList.toggle('on', btn.textContent === builder.suffix);
+  });
+  const slashBtn = document.querySelector('.suffix-chip.slash-btn');
+  if (slashBtn) slashBtn.classList.toggle('slash-on', builder.bassMode);
+
+  if (!builder.root) {
+    text.textContent = '—';
+    disp.classList.remove('ready', 'bass-mode');
+    return;
   }
 
-  const rootMatch = chordPart.match(/^([A-G][#b]?)/i);
-  if (rootMatch) {
-    const root = rootMatch[1].charAt(0).toUpperCase() + rootMatch[1].slice(1);
-    inp.value = root + suffix + bassStr;
+  let str = builder.root + builder.suffix;
+  if (builder.bassMode) {
+    str += ' /';
+    disp.classList.add('bass-mode');
+    disp.classList.remove('ready');
+  } else {
+    if (builder.bass) str += '/' + builder.bass;
+    disp.classList.add('ready');
+    disp.classList.remove('bass-mode');
   }
-  inp.focus();
+  text.textContent = str;
 }
 
 // ══════════════════════════════════════════════
@@ -1010,21 +1140,30 @@ function init() {
 
   document.getElementById('playBtn').addEventListener('click', togglePlay);
 
-  const inp = document.getElementById('customInput');
-  function tryAdd() {
-    const chord = parseChord(inp.value);
+  document.getElementById('addBtn').addEventListener('click', () => {
+    if (!builder.root) return;
+    builder.bassMode = false;
+    let str = builder.root + builder.suffix;
+    if (builder.bass) str += '/' + builder.bass;
+    const chord = parseChord(str);
     if (chord) {
       customChords.push(chord);
-      inp.value = '';
-      inp.classList.remove('error');
+      builder.root   = null;
+      builder.suffix = '';
+      builder.bass   = null;
+      updateChordDisplay();
       buildGrid();
-    } else {
-      inp.classList.add('error');
-      setTimeout(() => inp.classList.remove('error'), 800);
     }
-  }
-  document.getElementById('addBtn').addEventListener('click', tryAdd);
-  inp.addEventListener('keydown', e => { if (e.key === 'Enter') tryAdd(); });
+  });
+
+  document.getElementById('chordClear').addEventListener('pointerdown', e => {
+    e.preventDefault();
+    builder.root     = null;
+    builder.suffix   = '';
+    builder.bass     = null;
+    builder.bassMode = false;
+    updateChordDisplay();
+  });
 
   document.getElementById('octDn').addEventListener('click', () => {
     if (pianoOctave > 2) { pianoOctave--; buildPiano(); }
@@ -1036,7 +1175,9 @@ function init() {
   buildDots();
   buildGrid();
   buildPiano();
+  buildNotePicker();
   buildSuffixChips();
+  updateChordDisplay();
 }
 
 document.addEventListener('DOMContentLoaded', init);
